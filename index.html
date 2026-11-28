@@ -4,8 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>TT Audit — Gestión RRHH</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
   --buk:#2c3280;--buk2:#1e2260;--buk3:#3d44a8;--buk-dim:rgba(44,50,128,.09);--buk-glow:rgba(44,50,128,.18);
@@ -1831,6 +1833,22 @@ function showPageCampo(page) {
   _navigateTo(page);
 }
 
+// Evita re-sincronizar con Sheets si ya se hizo hace poco (Apps Script es lento: 1-3s+ por llamada).
+// Solo aplica a la sincronización automática al cambiar de pestaña; los botones "Actualizar" (que llaman
+// a syncX() directo) siempre fuerzan una sincronización fresca vía _forceSync().
+const AUTO_SYNC_TTL_MS = 20000;
+let _lastAutoSync = {};
+function _freshEnough(key) {
+  return !!_lastAutoSync[key] && (Date.now() - _lastAutoSync[key] < AUTO_SYNC_TTL_MS);
+}
+function _markSynced(key) { _lastAutoSync[key] = Date.now(); }
+function _forceSync(key) { delete _lastAutoSync[key]; }
+function maybeSync(key, fn) {
+  if (_freshEnough(key)) return Promise.resolve();
+  _markSynced(key);
+  return fn();
+}
+
 function _navigateTo(id) {
   _currentPageId = id;
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
@@ -1844,45 +1862,49 @@ function _navigateTo(id) {
   });
   if (id === 'asistencia') {
     syncMesSelects(); renderMatrix();
-    if (STATE.sheetsUrl) syncPersonalFromSheets().then(() => renderMatrix()).catch(() => {});
+    if (STATE.sheetsUrl) maybeSync('personal', syncPersonalFromSheets).then(() => renderMatrix()).catch(() => {});
   }
   if (id === 'personal') renderPersonalTable();
   if (id === 'dashboard') {
     updateDashboard();
     if (STATE.sheetsUrl) {
-      syncDescuentosAll();
-      Promise.all([syncInventario(), syncLineas()]).then(renderDashResumen).catch(()=>{});
-      syncPersonalFromSheets()
-        .then(() => syncAsistenciaFromSheets(mesActualKey()))
+      maybeSync('descuentos', syncDescuentosAll);
+      Promise.all([maybeSync('inventario', syncInventario), maybeSync('lineas', syncLineas)]).then(renderDashResumen).catch(()=>{});
+      maybeSync('personal', syncPersonalFromSheets)
+        .then(() => maybeSync('asistencia-' + mesActualKey(), () => syncAsistenciaFromSheets(mesActualKey())))
         .then(updateDashboard)
         .catch(()=>{});
     }
   }
-  if (id === 'config') { renderConfigPage(); renderConfigCampo(); if (STATE.sheetsUrl) syncConfigCampo().then(renderConfigCampo).catch(()=>{}); }
+  if (id === 'config') { renderConfigPage(); renderConfigCampo(); if (STATE.sheetsUrl) maybeSync('configCampo', syncConfigCampo).then(renderConfigCampo).catch(()=>{}); }
   if (id === 'campo') {
     renderCampoTable();
-    if (STATE.sheetsUrl) Promise.all([syncPersonalFromSheets(), syncConfigCampo(), syncHorasCampo(campoAñoSel())]).then(renderCampoTable).catch(()=>{});
+    if (STATE.sheetsUrl) Promise.all([
+      maybeSync('personal', syncPersonalFromSheets),
+      maybeSync('configCampo', syncConfigCampo),
+      maybeSync('horasCampo-' + campoAñoSel(), () => syncHorasCampo(campoAñoSel())),
+    ]).then(renderCampoTable).catch(()=>{});
   }
   if (id === 'costo') {
     renderPlanilla();
-    if (STATE.sheetsUrl) syncPlanilla();
+    if (STATE.sheetsUrl) maybeSync('planilla', syncPlanilla);
   }
   if (id === 'inventario') {
     renderInventario(); renderInvHistorial();
-    if (STATE.sheetsUrl) { syncInventario(); syncInvHist(); }
+    if (STATE.sheetsUrl) { maybeSync('inventario', syncInventario); maybeSync('invHist', syncInvHist); }
   }
   if (id === 'lineas') {
     renderLineas();
-    if (STATE.sheetsUrl) syncLineas();
+    if (STATE.sheetsUrl) maybeSync('lineas', syncLineas);
   }
   if (id === 'seguros') {
     renderSegBase(); renderSegEps();
-    if (STATE.sheetsUrl) syncSeguros();
+    if (STATE.sheetsUrl) maybeSync('seguros', syncSeguros);
   }
   if (id === 'vacaciones') {
     renderVacResumen();
     if (STATE.sheetsUrl) {
-      syncPersonalFromSheets().then(() => { renderVacResumen(); if (STATE.sheetsUrl) syncVacaciones(); }).catch(() => { if (STATE.sheetsUrl) syncVacaciones(); });
+      maybeSync('personal', syncPersonalFromSheets).then(() => { renderVacResumen(); if (STATE.sheetsUrl) maybeSync('vacaciones', syncVacaciones); }).catch(() => { if (STATE.sheetsUrl) maybeSync('vacaciones', syncVacaciones); });
     }
   }
 }
